@@ -1,0 +1,297 @@
+// A session: start lights, laps, timing, overtake boost, pit stops, penalties, results.
+(function (root) {
+  const G = root.G, { clamp, lerp, smooth } = G, P = G.PHYS;
+  const MARK = 40; // metres between timing marks
+
+  class Race {
+    // opt: {track, laps, mode:'race'|'quali'|'trial', level, wet, tyre, grid:[driverIndex], player:driverIndex, assists, seed}
+    constructor(opt) {
+      Object.assign(this, { opt, T: opt.track, laps: opt.laps || 3, mode: opt.mode, wet: !!opt.wet, assists: opt.assists || {} });
+      const T = this.T, rnd = (this.rnd = G.rng(opt.seed || 1));
+      this.t = 0; this.phase = 'lights'; this.lightT = -1.2; this.lights = 0; this.goAt = 5.2 + rnd() * 1.6; this.events = [];
+      this.aeroOpen = this.mode !== 'race'; this.fastest = null; this.finishOrder = [];
+      this.needStop = this.mode === 'race' && this.laps >= 5 && !this.wet;
+      this.detect = (T.L - 330 + T.L) % T.L;
+      const lv = G.LEVELS[opt.level] || G.LEVELS.pro;
+      this.cars = opt.grid.map((di, pos) => {
+        const d = G.DRIVERS[di], tm = G.TEAMS[d[3]], me = di === opt.player;
+        const c = G.makeCar({ id: di, name: d[0], code: d[1], num: d[2], team: tm, player: me, pos: pos + 1, gridPos: pos + 1 });
+        c.pace = me ? 1 : tm.pace * (0.97 + 0.03 * lv.pace);
+        c.skill = me ? 1 : lv.pace * d[4] * (0.985 + 0.015 * tm.pace) * (1 + (rnd() - 0.5) * 0.012);
+        c.skillNow = c.skill; c.react = 0.16 + rnd() * 0.22; c.marks = new Float64Array(Math.ceil(((this.laps + 2) * T.L) / MARK) + 8).fill(NaN);
+        c.behind = 99; c.ahead = 99;
+        const stint = this.wet ? 'W' : me ? opt.tyre || 'M' : this.laps >= 5 ? (rnd() < 0.5 ? 'S' : 'M') : rnd() < 0.7 ? 'S' : 'M';
+        this.fit(c, stint);
+        if (this.needStop) c.planLap = me ? null : clamp(Math.round(this.laps * (stint === 'S' ? 0.38 : 0.55) + (rnd() - 0.5) * this.laps * 0.2), 1, this.laps - 2);
+        const back = 9 + pos * 8, lat = pos % 2 ? -2.7 : 2.7;
+        this.put(c, this.mode === 'race' ? T.L - back : T.L - 420, this.mode === 'race' ? lat : T.line[Math.floor((T.L - 420) / T.ds)]);
+        c.prog = c.s - T.L; c.lap = -1; c.off = c.lat - T.line[c.i];
+        return c;
+      });
+      this.me = this.cars.find((c) => c.player) || null;
+      this.order = this.cars.slice();
+      if (this.mode !== 'race') {
+        this.phase = 'race'; const c = this.cars[0];
+        c.vx = Math.sin(c.h) * 45; c.vz = Math.cos(c.h) * 45; c.v = 45; c.gear = 4; c.soc = P.batt;
+      }
+    }
+    say(type, d) { this.events.push(Object.assign({ type }, d)); }
+    fit(c, comp) {
+      c.comp = comp; c.wear = 0;
+      const life = Math.max(2.5, G.COMPOUNDS[comp].life * Math.max(3, this.laps));
+      c.wearRate = this.mode === 'race' ? 1 / life : 0.12;
+    }
+    put(c, s, lat) {
+      const p = this.T.at(s, lat);
+      c.x = p.x; c.z = p.z; c.y = p.y; c.h = p.h; c.i = p.i; c.s = ((s % this.T.L) + this.T.L) % this.T.L; c.lat = lat; c.vx = c.vz = c.v = c.yaw = c.vl = 0;
+    }
+    rescue(c) { // back to the racing line, briefly without contact
+      const lap = c.prog; this.put(c, c.s, this.T.line[c.i]); c.prog = lap; c.off = 0;
+      c.vx = Math.sin(c.h) * 12; c.vz = Math.cos(c.h) * 12; c.v = 12; c.gear = 1; c.ghosted = 2.5; c.stuck = 0; c.lapValid = false;
+    }
+
+    step(dt, input) {
+      const T = this.T;
+      if (this.phase === 'lights') {
+        this.lightT += dt;
+        const n = clamp(Math.floor(this.lightT), 0, 5);
+        if (n > this.lights) { this.lights = n; this.say('light', { n }); }
+        if (this.me && !this.me.early && input && input.thr > 0.3 && this.lightT > this.goAt - 0.9) this.me.early = true;
+        for (const c of this.cars) { c.rpm += ((c.player ? 0.3 + 0.55 * (input ? input.thr : 0) : 0.62) - c.rpm) * Math.min(1, dt * 8); c.brk = 1; }
+        if (this.lightT >= this.goAt) {
+          this.phase = 'race'; this.lights = 0; this.t = 0; this.say('go');
+          for (const c of this.cars) { c.soc = P.batt * 0.95; if (!c.player) { c.launch = 0.93 + this.rnd() * 0.12; c.launchT = 2; } }
+          if (this.me && this.me.early) { this.me.launch = 0.8; this.me.launchT = 1.3; this.me.reacted = true; this.say('msg', { text: 'Too eager on the throttle. Wheelspin!', tone: 'warn' }); }
+        }
+        return;
+      }
+      this.t += dt;
+      const t = this.t;
+      if (this.mode === 'race' && !this.aeroOpen && this.order[0].prog > T.L) { this.aeroOpen = true; if (!this.wet) this.say('msg', { text: 'Active aero is enabled.', tone: 'good' }); }
+
+      this.air();
+      for (const c of this.cars) {
+        c.hit = 0; c.touch = null;
+        if (c.ghosted > 0) c.ghosted -= dt;
+        if (c.launchT > 0 && (c.launchT -= dt) <= 0) c.launch = 1;
+        if (c.pit) { this.pitDrive(c, dt); this.timing(c, t); continue; }
+        let u;
+        if (c.player && !c.finished && input) u = this.playerInput(c, input, dt);
+        else {
+          if (t < c.react && this.mode === 'race' && !c.player) u = { steer: 0, thr: 0, brk: 1 };
+          else {
+            // small lapses keep the field from running on rails
+            c.lapse = (c.lapse || 0) - dt;
+            if (c.lapse < -6 - this.rnd() * 14) { c.lapse = 1.2; c.wob = (this.rnd() - 0.5) * 1.1; c.skillNow = c.skill * (0.975 + this.rnd() * 0.035); }
+            else if (c.lapse < 0) c.wob = (c.wob || 0) * (1 - dt);
+            u = G.aiInput(c, this, dt);
+            if (c.finished) { u.thr = Math.min(u.thr, 0.4); if (c.v > 55) u.thr = 0; c.boost = c.ot = false; }
+          }
+        }
+        G.stepCar(c, u, dt, T, this);
+        this.rules(c, dt);
+        this.timing(c, t);
+        this.pitEntry(c);
+        if (!c.player || c.finished) {
+          c.stuck = c.v < 3 && t > 4 ? c.stuck + dt : 0;
+          if (c.stuck > 3) this.rescue(c);
+        }
+      }
+      if (this.mode === 'race') G.collide(this.cars);
+      this.rank();
+    }
+
+    playerInput(c, inp, dt) {
+      const T = this.T, a = this.assists;
+      if (this.mode === 'race' && !c.reacted && inp.thr > 0.3) {
+        c.reacted = true; c.reaction = this.t;
+        c.launch = this.t < 0.32 ? 1.1 : this.t < 0.6 ? 1.0 : 0.94; c.launchT = 1.6;
+        this.say('msg', { text: (this.t < 0.32 ? 'Great launch: ' : 'Reaction: ') + this.t.toFixed(3) + ' s', tone: this.t < 0.32 ? 'good' : '' });
+      }
+      let { steer, thr, brk } = inp;
+      if (a.brake && c.v > 15) {
+        const v = c.v, g = Math.sqrt(G.tyreGrip(c, this.wet)) * 0.97; let need = 0;
+        for (let d = 6; d < 30 + v * 1.5; d += 8) {
+          const p = T.prof[Math.floor((c.s + d) / T.ds) % T.N] * g;
+          if (v > p) need = Math.max(need, (v * v - p * p) / (2 * d) / (34 * g * g * (0.45 + v / 85)));
+        }
+        if (need > 0.72) { brk = Math.max(brk, clamp((need - 0.6) * 2.4, 0, 1)); thr = 0; }
+      }
+      const zone = T.zoneAt(c.s), can = !!zone && this.aeroOpen && !this.wet && c.v > 28;
+      c.canAero = can;
+      if (!can || brk > 0.05 || thr < 0.3) c.aeroReq = false;
+      else if (a.aero || inp.aero) c.aeroReq = true;
+      c.boost = !!inp.boost; c.ot = !!inp.ot && c.otArmed && c.otE > 0;
+      return { steer, thr, brk, tc: a.tc !== false, canReverse: true };
+    }
+
+    air() { // slipstream and turbulent air
+      const L = this.T.L;
+      for (const c of this.cars) {
+        let tow = 0;
+        if (!c.pit) for (const o of this.cars) {
+          if (o === c || o.pit) continue;
+          let d = o.s - c.s; if (d < 0) d += L;
+          if (d < 5 || d > 60) continue;
+          const w = Math.abs(o.lat - c.lat); if (w > 3) continue;
+          tow = Math.max(tow, (1 - (d - 5) / 55) * (1 - w / 3) * clamp((o.v - 30) / 25, 0, 1));
+        }
+        c.tow += (tow - c.tow) * 0.06; c.dirty = c.tow;
+      }
+    }
+
+    rules(c, dt) {
+      const T = this.T, wide = Math.abs(c.lat) > T.hw + 1.1 && !(T.inPitZone(c.s) && Math.sign(c.lat) === T.pit.side);
+      if (wide && !c.wide && c.v > 15) c.wideT = 0;
+      if (wide) {
+        c.wideT = (c.wideT || 0) + dt;
+        if (c.wideT > 0.25 && !c.wideCounted && c.v > 15) {
+          c.wideCounted = true;
+          if (c.player && !c.finished && c.lap >= 0) {
+            c.lapValid = false;
+            if (this.mode !== 'race') this.say('msg', { text: 'Track limits. This lap will not count.', tone: 'warn' });
+            else {
+              c.warn++;
+              if (c.warn % 4 === 0) { c.pen += 5; this.say('msg', { text: 'Track limits: 5 second penalty.', tone: 'bad' }); }
+              else this.say('msg', { text: 'Track limits: warning ' + (c.warn % 4) + ' of 3.', tone: 'warn' });
+            }
+          }
+        }
+      } else if (Math.abs(c.lat) < T.hw) c.wideCounted = false;
+      c.wide = wide;
+    }
+
+    timing(c, t) {
+      const T = this.T, m = Math.floor(c.prog / MARK) + 2;
+      if (m >= 0 && m < c.marks.length && isNaN(c.marks[m])) c.marks[m] = t;
+      // overtake detection just before the start straight
+      if (this.mode === 'race') {
+        const past = ((c.s - this.detect + T.L) % T.L) < 60;
+        if (past && !c.det) {
+          c.det = true;
+          const ok = this.aeroOpen && !this.wet && c.pos > 1 && c.ahead < 1.0 && c.lap >= 0 && !c.finished;
+          c.otArmed = ok; c.otE = ok ? P.otE : 0;
+          if (c.player && ok) this.say('ot');
+        } else if (!past && (c.s - this.detect + T.L) % T.L > 200) c.det = false;
+      }
+      const lap = Math.floor(c.prog / T.L);
+      if (lap <= c.lap) return;
+      c.lap = lap;
+      if (lap === 0) { if (this.mode !== 'race') { c.lapStart = t; c.lapValid = true; this.say('lapstart'); } return; }
+      const time = t - c.lapStart; c.lapStart = t; c.last = time;
+      const ok = c.lapValid; c.lapValid = true;
+      if (ok && (c.best == null || time < c.best)) c.best = time;
+      let fast = false;
+      if (ok && (!this.fastest || time < this.fastest.time)) { this.fastest = { time, car: c }; fast = lap > 1; }
+      if (c.player || fast) this.say('lap', { car: c, time, valid: ok, fast });
+      if (this.mode === 'race') {
+        if (lap >= this.laps || this.leaderDone) {
+          if (!this.leaderDone) { this.leaderDone = true; this.say('flag'); }
+          this.finish(c, t);
+        } else if (c.player) {
+          if (lap === this.laps - 1) this.say('msg', { text: 'Final lap.', tone: 'good' });
+          else if (this.needStop && !c.stops && lap === this.laps - 2) this.say('msg', { text: 'You still owe a pit stop.', tone: 'warn' });
+        }
+      } else if (this.mode === 'quali') this.finish(c, t);
+    }
+    finish(c, t) {
+      if (c.finished) return;
+      c.finished = true; c.finT = t; c.finLap = c.lap;
+      if (this.needStop && !c.stops) { c.pen += 20; c.noStop = true; }
+      this.finishOrder.push(c);
+      if (c.player) { this.phase = 'done'; this.say('finish', { car: c }); }
+    }
+
+    rank() {
+      const o = this.order;
+      o.sort((a, b) => (a.finished && b.finished ? b.finLap - a.finLap || a.finT - b.finT : a.finished ? -1 : b.finished ? 1 : b.prog - a.prog));
+      for (let i = 0; i < o.length; i++) { const c = o[i]; c.pos = i + 1; }
+      for (let i = 0; i < o.length; i++) {
+        const c = o[i];
+        c.ahead = i ? this.gap(o[i - 1], c) : 99;
+        c.behind = i < o.length - 1 ? this.gap(c, o[i + 1]) : 99;
+      }
+    }
+    gap(front, back) { // seconds, from when each passed the same mark
+      const m = Math.floor(back.prog / MARK) + 2;
+      const a = front.marks[m], b = back.marks[m];
+      if (m > 0 && !isNaN(a) && !isNaN(b)) return Math.max(0, b - a);
+      return Math.max(0, front.prog - back.prog) / Math.max(20, back.v);
+    }
+
+    // ---------------------------------------------------------------- pit lane (driven automatically)
+    pitEntry(c) {
+      const T = this.T, pit = T.pit;
+      if (c.finished || this.mode !== 'race') return;
+      const next = c.lap + 1;
+      if (!c.player) c.pitReq = !c.stops && c.planLap != null && next >= c.planLap && next < this.laps ||
+        (c.dmg > 0.6 && next < this.laps && !c.repaired);
+      const past = c.s - pit.in;
+      if (!c.pitReq || past < 0 || past > 12 || c.prog < 0) return;
+      const bi = G.TEAMS.indexOf(c.team);
+      c.pit = { phase: 'in', v: Math.max(20, c.v), box: (pit.box0 + bi * pit.boxStep) % T.L, lat0: c.lat, trav: 0, wait: 0 };
+      c.pitReq = false; c.aeroReq = c.boost = c.ot = false;
+      if (c.player) this.say('pitin');
+    }
+    pitDrive(c, dt) {
+      const T = this.T, p = T.pit, q = c.pit, L = T.L, from = (s) => (s - p.in + L) % L;
+      const d = from(c.s), laneIn = from(p.laneIn), laneOut = from(p.laneOut), out = from(p.out), box = from(q.box);
+      let boxLat = 0;
+      if (q.phase === 'stop') {
+        q.wait -= dt; q.v = 0; boxLat = 1;
+        if (q.wait <= 0) {
+          q.phase = 'out'; c.stops++; c.dmg = 0; c.repaired = true;
+          this.fit(c, q.next); if (c.player) this.say('pitout', { time: q.total });
+        }
+      } else {
+        let lim = d > laneOut ? 60 : p.limit;
+        if (q.phase === 'in') {
+          const left = box - d; lim = Math.min(lim, Math.sqrt(Math.max(0.3, 2 * 9 * left)));
+          if (left < 0.35) {
+            q.phase = 'stop'; q.total = 2 + this.rnd() * 0.9 + (c.dmg > 0.25 ? 3 : 0) + (this.rnd() < 0.05 ? 2 : 0);
+            if (c.player && c.pen) { q.total += c.pen; c.pen = 0; }
+            q.wait = q.total;
+            q.next = this.wet ? 'W' : c.player ? c.nextTyre || 'H' : c.comp === 'S' ? (this.laps > 7 ? 'H' : 'M') : 'S';
+          }
+          boxLat = smooth(26, 6, left);
+        } else boxLat = smooth(16, 0, d - box);
+        q.v += clamp(lim - q.v, -40 * dt, 9 * dt);
+      }
+      const lane = p.side * p.lat;
+      let lat = d < laneIn ? lerp(q.lat0, lane, smooth(0, laneIn, d)) : d > laneOut ? lerp(lane, p.side * (T.hw - 1.6), smooth(laneOut, out, d)) : lane + p.side * 3.6 * boxLat;
+      const s = c.s + q.v * dt, a = T.at(s, lat), dx = a.x - c.x, dz = a.z - c.z;
+      if (q.v > 1) { const h = Math.atan2(dx, dz); c.steer = clamp((h - c.h) * 8, -1, 1); c.h = h; }
+      c.x = a.x; c.z = a.z; c.y = a.y; c.prog += q.v * dt; c.s = s % L; c.i = a.i; c.lat = lat;
+      c.v = q.v; c.vx = Math.sin(c.h) * q.v; c.vz = Math.cos(c.h) * q.v; c.yaw = 0; c.vl = 0; c.slide = 0; c.aero = 0; c.thr = q.phase === 'out' ? 0.6 : 0.1; c.brk = 0;
+      G.gearbox(c, dt);
+      if (q.phase !== 'stop' && d >= out - 1) { c.pit = null; c.off = c.lat - T.line[c.i]; c.ghosted = 1.2; }
+    }
+
+    // classification; cars still running are placed by projecting their pace
+    results() {
+      const T = this.T, t = this.t;
+      const rows = this.cars.map((c) => {
+        let time = c.finT, lap = c.finLap;
+        if (!c.finished) {
+          const pace = Math.max(35, c.prog / Math.max(1, t));
+          const lead = Math.max(...this.cars.map((o) => o.prog)), done = this.leaderDone;
+          lap = done ? c.lap + 1 : this.laps; time = t + (lap * T.L - c.prog) / pace;
+          if (!done) time = Math.max(time, t + (this.laps * T.L - c.prog) / 90);
+          if (this.needStop && !c.stops) time += 17;
+        }
+        return { car: c, lap, raw: time, time: time + c.pen, best: c.best, stops: c.stops, pen: c.pen, est: !c.finished };
+      });
+      rows.sort((a, b) => b.lap - a.lap || a.time - b.time);
+      rows.forEach((r, i) => { r.pos = i + 1; r.pts = G.POINTS[i] || 0; r.gap = i ? (r.lap < rows[0].lap ? '+' + (rows[0].lap - r.lap) + ' lap' + (rows[0].lap - r.lap > 1 ? 's' : '') : '+' + (r.time - rows[0].time).toFixed(3)) : G.fmt(r.time); });
+      return rows;
+    }
+  }
+  G.Race = Race;
+
+  // Computer qualifying times, from the reference lap and each driver's skill.
+  G.qualiTimes = function (T, level, wet, player, seed) {
+    const r = G.rng(seed), lv = G.LEVELS[level];
+    return G.DRIVERS.map((d, i) => i === player ? null : ({ id: i, time: T.refLap * G.QUALI(lv.pace * d[4] * (0.7 + 0.3 * G.TEAMS[d[3]].pace), wet) * (1 + (r() - 0.35) * 0.007) })).filter(Boolean);
+  };
+  G.QUALI = (skill, wet) => (0.98 + (1 - skill) * 0.93) * (wet ? 1.158 : 1);
+})(typeof window !== 'undefined' ? window : globalThis);

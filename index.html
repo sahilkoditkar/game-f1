@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Overcut</title>
+<meta name="claude:search" content="Overcut is a 3D open-wheel racing game played in the browser. You race 21 computer drivers on three invented circuits, open the wings on the straights, spend and recover battery charge, use an overtake boost, manage tyres and make pit stops. It has qualifying, single races, a three-round championship and time attack with a ghost car. The menu is a bold team-colour poster with a turning race car. Also known as: formula racing game, grand prix simulator, driving game.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23ff7a1a'/%3E%3Cpath d='M5 23 14 9h13l-3 5h-7l-2 3h7l-3 6z' fill='%23141518'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Sofia+Sans+Extra+Condensed:ital,wght@0,600;0,800;1,800;1,900&family=Sofia+Sans:wght@400;600;700&display=swap">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body class="at-menu">
+<div id="bignum" aria-hidden="true">7</div>
+<canvas id="view" aria-label="Race view"></canvas>
+
+<main id="menu">
+  <header>
+    <h1>Overcut</h1>
+    <p>Open the wings on the straights, spend the battery where it hurts, and be last on the brakes.</p>
+  </header>
+  <div id="who"><strong id="who-name"></strong><span id="who-team"></span></div>
+  <form id="setup">
+    <fieldset class="teams"><legend>Team</legend><div id="teams"></div></fieldset>
+    <fieldset><legend>Driver</legend><div id="drivers" class="seg"></div></fieldset>
+    <fieldset><legend>Session</legend><div id="modes" class="seg"></div></fieldset>
+    <fieldset id="f-track"><legend>Circuit</legend><div id="tracks"></div></fieldset>
+    <div class="pair">
+      <fieldset id="f-laps"><legend>Laps</legend><div id="laps" class="seg"></div></fieldset>
+      <fieldset id="f-weather"><legend>Weather</legend><div id="weather" class="seg"></div></fieldset>
+    </div>
+    <div class="pair">
+      <fieldset id="f-level"><legend>Rivals</legend><div id="level" class="seg"></div></fieldset>
+      <fieldset id="f-tyre"><legend>Starting tyre</legend><div id="tyre" class="seg"></div></fieldset>
+    </div>
+    <p id="note"></p>
+    <div class="go">
+      <button type="submit" id="start">Go racing</button>
+      <button type="button" id="open-help" class="quiet">Controls and assists</button>
+    </div>
+  </form>
+</main>
+
+<div id="hud" hidden>
+  <ol id="tower" aria-label="Running order"></ol>
+  <div id="top"><b id="lapno"></b><div id="msg" role="status"></div></div>
+  <div id="times"><div><span>Lap</span><b id="t-now"></b></div><div><span>Last</span><b id="t-last"></b></div><div><span>Best</span><b id="t-best"></b></div><div id="delta"></div></div>
+  <canvas id="map" width="360" height="280" aria-label="Circuit map"></canvas>
+  <div id="dash">
+    <div id="revs" aria-hidden="true"></div>
+    <div class="main"><b id="gear">N</b><div><b id="speed">0</b><span>km/h</span></div></div>
+    <div id="states"><span id="s-aero">Aero</span><span id="s-boost">Boost</span><span id="s-ot">Overtake</span></div>
+    <div class="bar"><label>Battery</label><i><em id="b-batt"></em></i></div>
+    <div class="bar"><label id="l-tyre">Tyres</label><i><em id="b-tyre"></em></i></div>
+    <div id="pitline"></div>
+  </div>
+  <div id="lamps" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+  <button id="pause-btn" aria-label="Pause">II</button>
+</div>
+
+<div id="touch" hidden>
+  <div class="l"><button data-k="left" aria-label="Steer left"><svg viewBox="0 0 24 24"><path d="M15 4 6 12l9 8z"/></svg></button><button data-k="right" aria-label="Steer right"><svg viewBox="0 0 24 24"><path d="m9 4 9 8-9 8z"/></svg></button></div>
+  <div class="x"><button data-t="pit">Pit</button><button data-k="aero">Aero</button><button data-k="boost">Boost</button><button data-k="ot">Pass</button></div>
+  <div class="r"><button data-k="brk">Brake</button><button data-k="thr">Go</button></div>
+</div>
+
+<div id="loading" hidden><p id="load-text"></p></div>
+
+<dialog id="help">
+  <h2>Controls and assists</h2>
+  <div class="cols">
+    <table>
+      <tr><td><kbd>↑</kbd> <kbd>↓</kbd> or <kbd>W</kbd> <kbd>S</kbd></td><td>Throttle, brake</td></tr>
+      <tr><td><kbd>←</kbd> <kbd>→</kbd> or <kbd>A</kbd> <kbd>D</kbd></td><td>Steer</td></tr>
+      <tr><td><kbd>Space</kbd></td><td>Open the wings in an aero zone. They close when you brake.</td></tr>
+      <tr><td><kbd>Shift</kbd></td><td>Boost: full electric power while the battery lasts</td></tr>
+      <tr><td><kbd>E</kbd></td><td>Overtake: extra power, earned by being within 1 s at the last corner</td></tr>
+      <tr><td><kbd>P</kbd></td><td>Pit at the end of this lap (press again to cancel)</td></tr>
+      <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></td><td>Next set: soft, medium, hard</td></tr>
+      <tr><td><kbd>C</kbd> <kbd>V</kbd></td><td>Change camera, look back</td></tr>
+      <tr><td><kbd>R</kbd></td><td>Put the car back on track</td></tr>
+      <tr><td><kbd>Esc</kbd> <kbd>M</kbd></td><td>Pause, mute</td></tr>
+    </table>
+    <div id="assists"></div>
+  </div>
+  <p>Gamepad: stick and triggers to drive, A for aero, X for boost, B for overtake, Y for camera, up on the pad to pit. The pit lane is driven for you.</p>
+  <form method="dialog"><button id="help-close">Done</button></form>
+</dialog>
+
+<dialog id="pause">
+  <h2>Paused</h2>
+  <div class="stack">
+    <button id="p-resume">Resume</button>
+    <button id="p-help" class="quiet">Controls and assists</button>
+    <button id="p-restart" class="quiet">Restart session</button>
+    <button id="p-quit" class="quiet">Leave to menu</button>
+  </div>
+</dialog>
+
+<dialog id="result">
+  <h2 id="r-title"></h2>
+  <p id="r-sub"></p>
+  <div class="scroll" id="r-body"></div>
+  <div class="go"><button id="r-next"></button><button id="r-quit" class="quiet">Leave to menu</button></div>
+</dialog>
+
+<script src="lib/three.min.js"></script>
+<script src="js/data.js"></script>
+<script src="js/track.js"></script>
+<script src="js/physics.js"></script>
+<script src="js/race.js"></script>
+<script src="js/carmodel.js"></script>
+<script src="js/world.js"></script>
+<script src="js/fx.js"></script>
+<script src="js/audio.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>
