@@ -8,19 +8,24 @@
       steer: 0, thr: 0, brk: 0, aero: 0, aeroReq: false, boost: false, soc: P.batt * 0.9, otE: 0, otOn: false, otArmed: false,
       deploy: 0, harvest: 0, gear: 1, rpm: 0, comp: 'M', wear: 0, wearRate: 0, dmg: 0, slide: 0, tow: 0, dirty: 0, kMax: 0.1,
       off: 0, offT: 0, onGrass: false, kerb: 0, pit: null, pitReq: false, stops: 0, pen: 0, warn: 0, launch: 1, launchT: 0,
-      best: null, last: null, lapStart: 0, lapValid: true, finished: false, finT: null, stuck: 0, hit: 0, ghosted: 0, pace: 1, carGrip: 1
+      best: null, last: null, lapStart: 0, lapValid: true, finished: false, finT: null, stuck: 0, hit: 0, ghosted: 0, pace: 1, carGrip: 1, wing: 0, dfUp: 1, regen: 1, wearUp: 1, out: false, dead: false, sec: 0, secT: 0, secs: [], bsec: [null, null, null]
     }, o);
   };
 
-  G.tyreGrip = function (c, wet) {
-    const w = c.wear, base = G.COMPOUNDS[c.comp].grip;
-    const m = wet ? (c.comp === 'W' ? 0.76 : 0.5) : c.comp === 'W' ? 0.84 : base;
-    return m * (1 - 0.045 * w - 0.16 * clamp((w - 0.75) / 0.35, 0, 1) - 0.1 * clamp(w - 1.1, 0, 1));
+  // water: 0 dry to 1 flooded. Slicks win below about 0.3, inters to 0.7, then full wets.
+  G.compoundGrip = function (comp, water) {
+    if (comp === 'W') return lerp(0.84, 0.76, water);
+    if (comp === 'I') return water < 0.4 ? lerp(0.93, 0.87, water / 0.4) : lerp(0.87, 0.69, (water - 0.4) / 0.6);
+    return G.COMPOUNDS[comp].grip * lerp(1, 0.5, G.smooth(0.1, 0.8, water));
+  };
+  G.tyreGrip = function (c, water) {
+    const w = c.wear;
+    return G.compoundGrip(c.comp, water) * (1 - 0.045 * w - 0.16 * clamp((w - 0.75) / 0.35, 0, 1) - 0.1 * clamp(w - 1.1, 0, 1));
   };
 
   // u: {steer -1..1 (left positive), thr, brk, tc}
   G.stepCar = function (c, u, dt, T, race) {
-    const wet = race.wet, hw = T.hw;
+    const wet = race.water, hw = T.hw;
     let sh = Math.sin(c.h), ch = Math.cos(c.h);
     let vf = c.vx * sh + c.vz * ch, vl = c.vx * ch - c.vz * sh;
     const v = Math.abs(vf), v2 = vf * vf;
@@ -33,7 +38,7 @@
 
     c.aero = clamp(c.aero + (c.aeroReq ? dt / 0.22 : -dt / 0.12), 0, 1);
     const mu = P.mu * G.tyreGrip(c, wet) * surf * c.carGrip;
-    const df = v2 * P.dfk * (1 - P.xDf * c.aero) * (1 - 0.22 * c.dmg) * (1 - 0.1 * c.dirty);
+    const df = v2 * P.dfk * (1 + 0.07 * c.wing) * c.dfUp * (1 - P.xDf * c.aero) * (1 - 0.22 * c.dmg) * (1 - 0.1 * c.dirty);
     const aMax = mu * P.g * (1 + df);
 
     // hybrid power
@@ -56,9 +61,9 @@
     if (vf <= 0.8 && brk > 0.3 && u.canReverse) drive = vf > -6 ? -5 : 0;
     if (brk > 0.05 && v > 8) c.harvest = Math.min(P.mgu, brk * P.mgu * 1.05);
     else if (thr < 0.35 && v > 25) c.harvest = 150e3;
-    c.soc = Math.min(P.batt, c.soc + c.harvest * 0.95 * dt);
+    c.soc = Math.min(P.batt, c.soc + c.harvest * 0.95 * c.regen * dt);
 
-    const cda = lerp(P.cdaZ, P.cdaX, c.aero) * (1 - 0.3 * c.tow);
+    const cda = lerp(P.cdaZ, P.cdaX, c.aero) * (1 + 0.065 * c.wing) * (1 - 0.3 * c.tow);
     let res = (P.rho2 * cda / P.mass) * v2 + 0.15 + (c.harvest && brk < 0.05 ? 1.6 : 0) + (c.onGrass ? 2.5 + v * 0.13 : 0);
     let ax = drive - Math.sign(vf) * (brake + res);
     if (Math.abs(vf) < 0.5 && drive === 0) { ax = -vf / dt * 0.2; }
@@ -93,7 +98,7 @@
     G.placeOnTrack(c, q, T);
     G.hitWall(c, T);
 
-    c.wear += c.wearRate * (Math.max(0, vf) * dt / T.L) * (0.82 + 0.9 * c.slide + 0.25 * Math.abs(pull) / 40);
+    c.wear += c.wearRate * (c.comp === 'I' || c.comp === 'W' ? 1 + 3 * Math.max(0, 0.45 - wet) : 1) * (Math.max(0, vf) * dt / T.L) * (0.82 + 0.9 * c.slide + 0.25 * Math.abs(pull) / 40);
     G.gearbox(c, dt);
   };
 
@@ -136,7 +141,7 @@
   G.collide = function (cars) {
     for (let a = 0; a < cars.length; a++) for (let b = a + 1; b < cars.length; b++) {
       const A = cars[a], B = cars[b];
-      if (A.pit || B.pit || A.ghosted > 0 || B.ghosted > 0) continue;
+      if (A.pit || B.pit || A.out || B.out || A.ghosted > 0 || B.ghosted > 0) continue;
       const dx = B.x - A.x, dz = B.z - A.z;
       if (dx * dx + dz * dz > 26) continue;
       for (let i = -1; i <= 1; i += 2) for (let j = -1; j <= 1; j += 2) {
@@ -164,7 +169,7 @@
     // traffic
     let cap = 1e9, nearSide = 0, block = null, blockD = 1e9, hi = hw, lo = -hw, squeezeL = false, squeezeR = false;
     for (const o of race.cars) {
-      if (o === c || o.pit || o.ghosted > 0) continue;
+      if (o === c || o.pit || o.out || o.ghosted > 0) continue;
       let ds = o.s - c.s; if (ds > L / 2) ds -= L; else if (ds < -L / 2) ds += L;
       if (ds < -12 || ds > 75) continue;
       const dl = o.lat - c.lat;
@@ -199,7 +204,7 @@
     const steer = clamp(k / Math.max(1e-5, c.kMax), -1, 1);
 
     // speed
-    const grip = Math.sqrt(G.tyreGrip(c, race.wet) * c.carGrip) * c.skillNow;
+    const grip = Math.sqrt(G.tyreGrip(c, race.water) * c.carGrip) * c.skillNow;
     let tgt = Math.min(T.prof[at(v * 0.06)], T.prof[at(v * 0.12)] * 1.02) * (T.prof[at(0)] > 90 ? 1 : grip);
     if (T.prof[at(0)] > 90) tgt = Math.min(tgt, 200);
     // brake earlier when grip is low
@@ -209,13 +214,14 @@
     }
     if (Math.abs(T.lk[ti]) > 0.004) tgt *= 1 - 0.009 * Math.min(4, Math.abs(c.off));
     tgt = Math.min(tgt, cap);
+    if (race.vsc) tgt = Math.min(tgt, race.vscSpeed(c));
     const e = tgt - v;
     let thr = e > 0 ? clamp(e * 0.5 + 0.25, 0, 1) : 0, brk = e < -0.8 ? clamp(-e * 0.16, 0, 1) : 0;
     if (Math.abs(c.lat) > T.hw + 1.4) thr = Math.min(thr, 0.7);
 
     // wings and battery
     const zone = T.zoneAt(c.s);
-    c.aeroReq = !!zone && brk === 0 && thr > 0.8 && race.aeroOpen && !race.wet && v > 30;
+    c.aeroReq = !!zone && brk === 0 && thr > 0.8 && race.aeroOpen && !race.soaked && !race.vsc && v > 30;
     const fight = blockD < 45 || c.behind < 0.9;
     c.boost = thr > 0.95 && v > 25 && (fight ? c.soc > 0.25 * P.batt : c.soc > 0.72 * P.batt) && v < 88;
     c.ot = c.otE > 0 && c.otArmed && !!zone && thr > 0.95 && v > 45;

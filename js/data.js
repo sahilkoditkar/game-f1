@@ -63,6 +63,35 @@
         [-560, 190, 24], [-430, 190, 24]
       ],
       elev: [[0, 2], [0.3, 3], [0.5, 7], [0.7, 6], [0.88, 2]]
+    },
+    {
+      id: 'qasr', name: 'Qasr Veyl', place: 'Long straights through desert dusk', theme: 'desert',
+      hw: 7.6, runoff: 21, pitSide: -1, start: 0.60,
+      verts: [
+        [-560, 0, 60], [540, 0, 32], [560, 200, 44], [340, 260, 30], [360, 430, 50], [700, 480, 45], [690, 780, 60],
+        [330, 820, 70], [200, 580, 60], [20, 650, 80], [-60, 870, 50], [-420, 840, 60], [-460, 560, 28], [-220, 440, 60],
+        [-280, 230, 55], [-600, 250, 45]
+      ],
+      elev: [[0, 4], [0.2, 6], [0.38, 14], [0.55, 9], [0.7, 18], [0.86, 6]]
+    },
+    {
+      id: 'vetrano', name: 'Passo Vetrano', place: 'Hairpins climbing an alpine pass', theme: 'alpine',
+      hw: 6.8, runoff: 13, pitSide: -1, start: 0.60,
+      verts: [
+        [-440, 0, 60], [430, 0, 45], [570, 200, 24], [350, 320, 26], [570, 500, 26], [420, 700, 60], [180, 650, 50],
+        [130, 440, 40], [-60, 420, 40], [-90, 700, 60], [-340, 760, 50], [-430, 560, 24], [-220, 430, 28], [-300, 220, 50],
+        [-570, 190, 50]
+      ],
+      elev: [[0, 8], [0.1, 12], [0.24, 38], [0.38, 62], [0.5, 70], [0.63, 54], [0.76, 36], [0.9, 12]]
+    },
+    {
+      id: 'luma', name: 'Costa Luma', place: 'Flat-out curves by a tropical lagoon', theme: 'tropic',
+      hw: 7.2, runoff: 18, pitSide: 1, start: 0.60,
+      verts: [
+        [-480, 0, 80], [500, 0, 52], [690, 170, 60], [620, 430, 90], [380, 480, 40], [400, 720, 60], [100, 830, 90],
+        [-90, 640, 60], [0, 440, 38], [-210, 330, 45], [-330, 560, 80], [-620, 600, 60], [-650, 260, 90]
+      ],
+      elev: [[0, 3], [0.2, 5], [0.4, 14], [0.55, 20], [0.7, 12], [0.88, 4]]
     }
   ];
 
@@ -71,14 +100,25 @@
     S: { name: 'Soft', color: '#f0384a', grip: 1.022, life: 0.5 },
     M: { name: 'Medium', color: '#f7c325', grip: 1.0, life: 0.8 },
     H: { name: 'Hard', color: '#f2f2f2', grip: 0.982, life: 1.35 },
+    I: { name: 'Inter', color: '#35c46a', grip: 1.0, life: 1.1 },
     W: { name: 'Wet', color: '#2f7bf0', grip: 1.0, life: 1.6 }
   };
 
   G.LEVELS = {
     rookie: { name: 'Rookie', pace: 0.875 },
     pro: { name: 'Pro', pace: 0.935 },
-    elite: { name: 'Elite', pace: 0.985 }
+    elite: { name: 'Elite', pace: 0.985 },
+    auto: { name: 'Auto', pace: 0.9 }
   };
+
+  // Season upgrades, five steps each. Effects are applied in race.js.
+  G.UPGRADES = {
+    power: { name: 'Engine', text: '+0.9% power a step' },
+    aero: { name: 'Downforce', text: '+1.2% cornering load a step' },
+    hybrid: { name: 'Hybrid', text: '+7% charge recovered a step' },
+    tyres: { name: 'Tyre care', text: '6% less wear a step' }
+  };
+  G.WINGS = { low: { name: 'Low drag', w: -1 }, mid: { name: 'Balanced', w: 0 }, high: { name: 'High grip', w: 1 } };
 
   G.POINTS = [25, 18, 15, 12, 10, 8, 6, 4, 2, 1];
   G.BRANDS = ['VOLTIQ', 'Nimbra Air', 'HEXALUBE', 'Koruna', 'PILOTE 9', 'Osmia', 'TERRAVOLT', 'Quay & Co', 'LUMENGO', 'Brisa'];
